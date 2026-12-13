@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -11,7 +12,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
-import { GUEST_SHARE_TTL_MS } from "@t3tools/contracts/guestShare";
+import { GUEST_SHARE_TTL_MS, type GuestShareAccess } from "@t3tools/contracts/guestShare";
 import type { GuestStreamEvent } from "@t3tools/contracts/guestStream";
 import type {
   OrchestrationV2ThreadHistoryPage,
@@ -153,7 +154,7 @@ const layerTest = makeLayerTest();
 
 const threadId = ThreadId.make("thread:guest-share-service");
 
-const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
+const shareThreadFor = Effect.fn(function* (threadId: ThreadId, access?: GuestShareAccess) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* orchestrator.dispatch({
     type: "thread.create",
@@ -170,7 +171,10 @@ const shareThreadFor = Effect.fn(function* (threadId: ThreadId) {
     creationSource: "web",
   });
   const guestShares = yield* GuestShareService.GuestShareService;
-  const { url } = yield* guestShares.create({ threadId });
+  const { url } = yield* guestShares.create({
+    threadId,
+    ...(access === undefined ? {} : { access }),
+  });
   assert.isTrue(url.startsWith("https://env.t3.test/guest#"));
   const credential = url.slice(url.indexOf("#") + 1);
   return { orchestrator, guestShares, credential };
@@ -908,7 +912,7 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
       const error = yield* Effect.flip(
         guestShares.submit(session, { shareId, text: "Look" }, yield* uploadsOf(files)),
       );
-      assert.equal(error.reason, reason);
+      assert.deepInclude(error, { _tag: "GuestShareAccessError", reason });
     }
     // Nothing is kept from a refused message, and no message waits.
     assert.deepEqual(yield* storedFiles, before);
@@ -961,48 +965,73 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("deletes a waiting message's files when the owner dismisses it or stops sharing", () =>
-  Effect.gen(function* () {
-    const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
-    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-    yield* guestShares.submit(
-      session,
-      { shareId, text: "First" },
-      yield* uploadsOf([png("a.png")]),
-    );
-    yield* guestShares.submit(
-      session,
-      { shareId, text: "Second" },
-      yield* uploadsOf([png("b.png")]),
-    );
-    const [first, second] = yield* waitingMessages;
-    const fileOf = (message: typeof first) => message!.attachments![0]!.id;
-    const stored = yield* storedFiles;
-    assert.isTrue(stored.some((entry) => entry.startsWith(fileOf(first))));
+it.effect.each(["stops sharing", "moves the thread"] as const)(
+  "deletes a waiting message's files when the owner dismisses it or %s",
+  (ending) =>
+    Effect.gen(function* () {
+      const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* guestShares.submit(
+        session,
+        { shareId, text: "First" },
+        yield* uploadsOf([png("a.png")]),
+      );
+      yield* guestShares.submit(
+        session,
+        { shareId, text: "Second" },
+        yield* uploadsOf([png("b.png")]),
+      );
+      const [first, second] = yield* waitingMessages;
+      const fileOf = (message: typeof first) => message!.attachments![0]!.id;
+      const stored = yield* storedFiles;
+      assert.isTrue(stored.some((entry) => entry.startsWith(fileOf(first))));
 
-    yield* orchestrator.dispatch({
-      type: "thread.guest-message.dismiss",
-      commandId: CommandId.make("dismiss-first"),
-      threadId,
-      guestMessageId: first!.id,
-    });
-    yield* worker.drain();
-    const afterDismiss = yield* storedFiles;
-    assert.isFalse(afterDismiss.some((entry) => entry.startsWith(fileOf(first))));
-    assert.isTrue(afterDismiss.some((entry) => entry.startsWith(fileOf(second))));
-    // A dismissed message's file is no longer the guest's to load.
-    assert.isTrue(
-      Exit.isFailure(yield* Effect.exit(guestShares.attachment(session, fileOf(first)))),
-    );
+      yield* orchestrator.dispatch({
+        type: "thread.guest-message.dismiss",
+        commandId: CommandId.make("dismiss-first"),
+        threadId,
+        guestMessageId: first!.id,
+      });
+      yield* worker.drain();
+      const afterDismiss = yield* storedFiles;
+      assert.isFalse(afterDismiss.some((entry) => entry.startsWith(fileOf(first))));
+      assert.isTrue(afterDismiss.some((entry) => entry.startsWith(fileOf(second))));
+      // A dismissed message's file is no longer the guest's to load.
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(guestShares.attachment(session, fileOf(first)))),
+      );
 
-    yield* orchestrator.dispatch({
-      type: "thread.guest-share.close",
-      commandId: CommandId.make("close-with-files"),
-      threadId,
-    });
-    yield* worker.drain();
-    assert.isFalse((yield* storedFiles).some((entry) => entry.startsWith(fileOf(second))));
-  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+      const move = {
+        handoffId: "handoff-with-files",
+        environmentId: EnvironmentId.make("environment:laptop"),
+        label: "Laptop",
+      };
+      if (ending === "stops sharing") {
+        yield* orchestrator.dispatch({
+          type: "thread.guest-share.close",
+          commandId: CommandId.make("close-with-files"),
+          threadId,
+        });
+      } else {
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("depart-with-files"),
+          threadId,
+          expected: null,
+          handoff: { ...move, state: "departing" },
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("departed-with-files"),
+          threadId,
+          expected: "departing",
+          handoff: { ...move, state: "departed", threadId: ThreadId.make("thread:on-laptop") },
+        });
+      }
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(guestShares.check(session))));
+      yield* worker.drain();
+      assert.isFalse((yield* storedFiles).some((entry) => entry.startsWith(fileOf(second))));
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it.effect("sends a guest's files as the guest's message and keeps them the guest's to load", () =>
@@ -1126,11 +1155,11 @@ it.effect("serves the shared thread's files to its guest, never another thread's
       assert.equal(error.reason, "unavailable");
     }
     // Nor with the other share's id on this page.
-    assert.equal(
-      (yield* Effect.flip(
+    assert.deepInclude(
+      yield* Effect.flip(
         guestShares.submit(session, { shareId: otherGuest.shareId, text: "x" }, []),
-      )).reason,
-      "stale_page",
+      ),
+      { _tag: "GuestShareAccessError", reason: "stale_page" },
     );
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
@@ -1538,4 +1567,24 @@ it.effect(
         "unavailable",
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("refuses submissions on a view-only link without storing messages", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThreadFor(threadId, "view");
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const { thread: before } = yield* orchestrator.getThreadRecords(threadId, []);
+    const shareId = before.guestShare?.id;
+    assert.isDefined(shareId);
+    assert.equal(before.guestShare?.access, "view");
+
+    const error = yield* Effect.flip(
+      guestShares.submit(session, { shareId, text: "Run tests" }, []),
+    );
+    assert.equal(error._tag, "GuestShareReadOnlyError");
+
+    const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+    assert.equal(thread.guestShare?.access, "view");
+    assert.deepEqual(thread.guestShare?.messages, []);
+  }).pipe(Effect.provide(layerTest)),
 );
