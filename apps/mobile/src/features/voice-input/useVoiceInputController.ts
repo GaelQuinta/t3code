@@ -1,6 +1,7 @@
 import { StackActions, useFocusEffect, useRoute } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useRef } from "react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   voiceInputBlocksSubmission,
   type VoiceInputState,
@@ -11,14 +12,18 @@ import { rootNavigationRef } from "../../lib/rootNavigation";
 import { isNewTaskDraftKey } from "../../state/new-task-draft-key";
 import { selectedIssueKeyOf } from "../issues/issueParams";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { useGlobalVoiceInput, voiceInputAvailableAtom } from "./VoiceInputProvider";
-import { prewarmVoiceDestination, voicePrewarmConnectionAtom } from "./voiceDestination";
+import { useGlobalVoiceInput, voiceInputAvailableForEnvironmentAtom } from "./VoiceInputProvider";
+import {
+  prewarmVoiceDestination,
+  voicePrewarmConnectionForEnvironmentAtom,
+} from "./voiceDestination";
 import { createVoiceInputTarget, type VoiceInputTarget } from "./voiceInputSession";
 
 const IDLE_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 
 export function useVoiceInputController(input: {
   readonly ownerKey: string | null;
+  readonly environmentId?: EnvironmentId | null;
   readonly label: string;
   readonly readDraftMessage: () => string | null;
   readonly waitForDraft?: VoiceInputTarget["waitForDraft"];
@@ -31,7 +36,8 @@ export function useVoiceInputController(input: {
   readonly onChangeDraftMessage: (value: string, selection: ComposerEditorSelection) => void;
   readonly onChangeSelection: (selection: ComposerEditorSelection) => void;
 }) {
-  const global = useGlobalVoiceInput();
+  const environmentId = input.environmentId ?? null;
+  const global = useGlobalVoiceInput(environmentId);
   const { session } = global;
   const route = useRoute();
   const latestInput = useRef(input);
@@ -81,6 +87,7 @@ export function useVoiceInputController(input: {
         () =>
           (ownsDraft() ? latestInput.current : captured).readSelection?.() ?? captured.selection,
       ),
+      environmentId: captured.environmentId ?? null,
       readResetGeneration: captured.readResetGeneration,
       waitForDraft: captured.waitForDraft,
       label: captured.label,
@@ -132,15 +139,17 @@ export function useVoiceInputController(input: {
     isBusy || ((global.isAvailable || !!input.recordingHandler) && !global.isBusy);
   const micVisible =
     isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !input.recordingHandler;
-  const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
+  const prewarmConnection = useAtomValue(voicePrewarmConnectionForEnvironmentAtom(environmentId));
   useFocusEffect(
     useCallback(() => {
       if (micVisible && prewarmConnection) {
-        prewarmVoiceDestination(prewarmConnection, () =>
-          appAtomRegistry.get(voiceInputAvailableAtom),
+        prewarmVoiceDestination(
+          prewarmConnection,
+          () => appAtomRegistry.get(voiceInputAvailableForEnvironmentAtom(environmentId)),
+          environmentId,
         );
       }
-    }, [micVisible, prewarmConnection]),
+    }, [environmentId, micVisible, prewarmConnection]),
   );
   return {
     dictationEdit: session.dictationEditFor(input.ownerKey),

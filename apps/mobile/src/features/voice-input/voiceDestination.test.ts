@@ -2,7 +2,12 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { chooseVoiceDestination, voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
+import {
+  chooseVoiceDestination,
+  voiceGrantAtom,
+  voiceRouteAtom,
+  voiceRouteForEnvironmentAtom,
+} from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
 
 const mocks = vi.hoisted(() => ({
@@ -91,7 +96,10 @@ it.each(["secure store", "marker"])(
     try {
       chooseVoiceDestination(host);
       expect(marker).toBe(appAtomRegistry.get(voiceGrantAtom)?.id);
-      expect((await readVoiceGrant())?.destination.environmentId).toBe(host);
+      expect((await readVoiceGrant())?.destination).toEqual({
+        kind: "environment",
+        environmentId: host,
+      });
       mocks.markerRead.mockReturnValueOnce("");
       expect(await readVoiceGrant()).toBeNull();
       const old = { saved, marker };
@@ -227,6 +235,69 @@ it("keeps local as the default and never reuses consent for an offline or resele
     await expect(current!.prepare(options)).rejects.toThrow("Your transcription choice changed.");
   } finally {
     unmount();
+    appAtomRegistry.reset();
+  }
+});
+
+it("routes thread-environment dictation to each thread's host without silent fallback", async () => {
+  const hostA = EnvironmentId.make("host-a");
+  const hostB = EnvironmentId.make("host-b");
+  const offline = EnvironmentId.make("offline");
+  const unmountA = appAtomRegistry.mount(voiceRouteForEnvironmentAtom(hostA));
+  const unmountB = appAtomRegistry.mount(voiceRouteForEnvironmentAtom(hostB));
+  const unmountOffline = appAtomRegistry.mount(voiceRouteForEnvironmentAtom(offline));
+  const unmountNone = appAtomRegistry.mount(voiceRouteAtom);
+  try {
+    chooseVoiceDestination("thread-environment");
+    expect(appAtomRegistry.get(voiceGrantAtom)?.destination).toEqual({
+      kind: "thread-environment",
+    });
+    expect(appAtomRegistry.get(voiceRouteAtom)).toEqual({ transcriber: null });
+    expect(appAtomRegistry.get(voiceRouteForEnvironmentAtom(offline))).toEqual({
+      transcriber: null,
+    });
+    const transcriberA = appAtomRegistry.get(voiceRouteForEnvironmentAtom(hostA))?.transcriber;
+    const transcriberB = appAtomRegistry.get(voiceRouteForEnvironmentAtom(hostB))?.transcriber;
+    expect(transcriberA).toBeTruthy();
+    expect(transcriberB).toBeTruthy();
+    const readyStatus = {
+      supported: true,
+      state: "ready",
+      modelId: "fixture",
+      model: "Fixture",
+      size: 1,
+      supportsStreaming: false,
+      supportsTranslation: false,
+      acceleration: "cpu",
+      modelUnloadTimeout: "never",
+      gpuDevices: [],
+      benchmarkTier: "cpu",
+    };
+    mocks.fetch
+      .mockResolvedValueOnce(Response.json(readyStatus))
+      .mockResolvedValueOnce(Response.json({ text: "from-a" }))
+      .mockResolvedValueOnce(Response.json(readyStatus))
+      .mockResolvedValueOnce(Response.json({ text: "from-b" }));
+    const options = { signal: new AbortController().signal };
+    const recordingA = await transcriberA!.prepare(options);
+    await expect(recordingA.transcribe("file:///a.m4a", options)).resolves.toBe("from-a");
+    const recordingB = await transcriberB!.prepare(options);
+    await expect(recordingB.transcribe("file:///b.m4a", options)).resolves.toBe("from-b");
+    expect(mocks.fetch.mock.calls.slice(-4).map(([url]) => String(url))).toEqual([
+      "https://host-a.test/api/voice/status",
+      "https://host-a.test/api/voice/transcribe",
+      "https://host-b.test/api/voice/status",
+      "https://host-b.test/api/voice/transcribe",
+    ]);
+    chooseVoiceDestination(null);
+    await expect(recordingB.transcribe("file:///b.m4a", options)).rejects.toThrow(
+      "Your transcription choice changed.",
+    );
+  } finally {
+    unmountA();
+    unmountB();
+    unmountOffline();
+    unmountNone();
     appAtomRegistry.reset();
   }
 });

@@ -717,3 +717,24 @@ it("keeps Refresh microphones live while a project is selected", async () => {
   await expect.element(refresh).toBeInTheDocument();
   expect(refresh.element().closest("[inert]")).toBeNull();
 });
+
+it("renders Thread’s environment in Transcribe with when active", async () => {
+  using _destination = vi.mocked(useVoiceTranscriptionDestination).mockImplementation(() => ({
+    threadEnvironment: true,
+    environmentId: null,
+    label: null,
+    grantId: "thread-env-grant",
+    prepared: null,
+  }));
+  await using screen = await render(
+    <SettingsScopeProvider search={{}} onChange={() => {}}>
+      <VoiceSettingsPanel />
+    </SettingsScopeProvider>,
+  );
+  await expect
+    .element(screen.getByRole("combobox", { name: "Transcribe with" }))
+    .toHaveTextContent("Thread’s environment");
+  await expect
+    .element(screen.getByText("Transcribe on whichever environment the thread runs on."))
+    .toBeVisible();
+});

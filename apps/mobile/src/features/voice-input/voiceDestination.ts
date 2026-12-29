@@ -17,6 +17,7 @@ import {
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
   prewarmEnvironmentSpeech,
+  resolveTranscriptionEnvironmentId,
   transcribeEnvironmentPcm,
   VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
@@ -64,7 +65,7 @@ function cloudVoiceDestination(
 }
 
 export function chooseVoiceDestination(
-  environmentId: EnvironmentId | null,
+  environmentId: EnvironmentId | "thread-environment" | null,
   provider?: CloudSpeechProvider,
   model?: CloudSpeechModelId,
 ) {
@@ -74,9 +75,11 @@ export function chooseVoiceDestination(
   const destination: VoiceTranscriptionDestination | null =
     environmentId === null
       ? null
-      : provider
-        ? cloudVoiceDestination(environmentId, provider, model)
-        : { kind: "environment", environmentId };
+      : environmentId === "thread-environment"
+        ? { kind: "thread-environment" }
+        : provider
+          ? cloudVoiceDestination(environmentId, provider, model)
+          : { kind: "environment", environmentId };
   const grant: VoiceGrant | null = destination && { id: uuidv4(), destination };
   writeVoiceGrant(grant);
   appAtomRegistry.set(choice, grant);
@@ -154,19 +157,35 @@ export function runSpeech<A, E>(
 }
 
 /** The granted environment's connection while it can load a local speech model. */
-export const voicePrewarmConnectionAtom = Atom.make((get) => {
-  const grant = get(voiceGrantAtom);
-  return grant?.destination.kind === "environment"
-    ? get(voiceConnectionAtom(grant.destination.environmentId))
-    : null;
-});
+export const voicePrewarmConnectionForEnvironmentAtom = Atom.family(
+  (environmentId: EnvironmentId | null) =>
+    Atom.make((get) => {
+      const grant = get(voiceGrantAtom);
+      if (
+        !grant ||
+        (grant.destination.kind !== "environment" &&
+          grant.destination.kind !== "thread-environment")
+      )
+        return null;
+      const targetId = resolveTranscriptionEnvironmentId(grant.destination, environmentId);
+      return targetId ? get(voiceConnectionAtom(targetId)) : null;
+    }),
+);
+
+export const voicePrewarmConnectionAtom = voicePrewarmConnectionForEnvironmentAtom(null);
 
 /** Loads the granted environment's model while a composer's mic is on screen. */
-export function prewarmVoiceDestination(prepared: PreparedConnection, canStart: () => boolean) {
+export function prewarmVoiceDestination(
+  prepared: PreparedConnection,
+  canStart: () => boolean,
+  environmentId: EnvironmentId | null = null,
+) {
   prewarmEnvironmentSpeech(
     prepared,
     (effect) => runSpeech(effect),
-    () => canStart() && appAtomRegistry.get(voicePrewarmConnectionAtom) === prepared,
+    () =>
+      canStart() &&
+      appAtomRegistry.get(voicePrewarmConnectionForEnvironmentAtom(environmentId)) === prepared,
   );
 }
 
@@ -274,22 +293,27 @@ export const voiceSpeechBenchmarksAtom = Atom.family((id: EnvironmentId) =>
 );
 
 // null selects on-device; a grant with no usable transcriber must never fall back.
-export const voiceRouteAtom = Atom.make((get) => {
-  const grant = get(voiceGrantAtom);
-  if (!grant) return null;
-  const cloud = grant.destination.kind === "cloud" ? grant.destination : undefined;
-  const connectionAtom = (cloud ? cloudVoiceConnectionAtom : voiceConnectionAtom)(
-    grant.destination.environmentId,
-  );
-  const connection = get(connectionAtom);
-  const registry = get.registry;
-  return {
-    transcriber:
-      connection &&
-      environmentTranscriber(
-        connection,
-        () => registry.get(voiceGrantAtom) === grant && registry.get(connectionAtom) === connection,
-        cloud,
-      ),
-  };
-});
+export const voiceRouteForEnvironmentAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make((get) => {
+    const grant = get(voiceGrantAtom);
+    if (!grant) return null;
+    const targetId = resolveTranscriptionEnvironmentId(grant.destination, environmentId);
+    if (!targetId) return { transcriber: null };
+    const cloud = grant.destination.kind === "cloud" ? grant.destination : undefined;
+    const connectionAtom = (cloud ? cloudVoiceConnectionAtom : voiceConnectionAtom)(targetId);
+    const connection = get(connectionAtom);
+    const registry = get.registry;
+    return {
+      transcriber:
+        connection &&
+        environmentTranscriber(
+          connection,
+          () =>
+            registry.get(voiceGrantAtom) === grant && registry.get(connectionAtom) === connection,
+          cloud,
+        ),
+    };
+  }),
+);
+
+export const voiceRouteAtom = voiceRouteForEnvironmentAtom(null);

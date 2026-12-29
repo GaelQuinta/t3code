@@ -1053,6 +1053,7 @@ export const Composer = memo(function Composer(props: {
   const dictation = useDictation({
     disabled: !canEdit,
     ownerKey: composerKey,
+    environmentId,
     recordingHandler:
       acceptsAudio && rawAudioEnabled
         ? (path, { signal, durationMillis }) =>

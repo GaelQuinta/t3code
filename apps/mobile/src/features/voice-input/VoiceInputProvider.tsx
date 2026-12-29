@@ -22,7 +22,9 @@ import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { createVoiceRecorder } from "../../native/voiceRecorder";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { getNativeShowcaseScene } from "../showcase/nativeShowcaseScene";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  resolveTranscriptionEnvironmentId,
   resolveVoiceInputState,
   voiceInputBlocksSubmission,
   type VoiceTranscriber,
@@ -34,7 +36,7 @@ import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
 import {
   cloudVoiceKeysAtom,
   voiceGrantAtom,
-  voiceRouteAtom,
+  voiceRouteForEnvironmentAtom,
   voiceSpeechStatusAtom,
 } from "./voiceDestination";
 import { subscribeAppActive } from "../../lib/appState";
@@ -90,35 +92,44 @@ export const rawAudioChoiceAtom = Atom.make((get) => {
     : false;
 });
 
-const dictationEnabledAtom = Atom.make((get) => {
-  const preferences = get(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(preferences) || preferences.value.dictationEnabled === false)
+const dictationEnabledForEnvironmentAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make((get) => {
+    const preferences = get(mobilePreferencesAtom);
+    if (!AsyncResult.isSuccess(preferences) || preferences.value.dictationEnabled === false)
+      return false;
+    const destination = get(voiceGrantAtom)?.destination;
+    if (!destination) return true;
+    const targetId = resolveTranscriptionEnvironmentId(destination, environmentId);
+    if (!targetId) return false;
+    if (destination.kind === "cloud") {
+      const keysAtom = cloudVoiceKeysAtom(targetId);
+      const keys = get(keysAtom);
+      if (!AsyncResult.isSuccess(keys) || keys.value?.[destination.provider]) return true;
+      if (!keys.waiting) get.addFinalizer(subscribeAppActive(() => get.refresh(keysAtom)));
+      return false;
+    }
+    const statusAtom = voiceSpeechStatusAtom(targetId);
+    const result = get(statusAtom);
+    const status = AsyncResult.getOrElse(result, () => null);
+    if (!status?.supported || status.state !== "missing-model") return status?.supported ?? true;
+    if (!result.waiting) get.addFinalizer(subscribeAppActive(() => get.refresh(statusAtom)));
     return false;
-  const destination = get(voiceGrantAtom)?.destination;
-  if (!destination) return true;
-  if (destination.kind === "cloud") {
-    const keysAtom = cloudVoiceKeysAtom(destination.environmentId);
-    const keys = get(keysAtom);
-    if (!AsyncResult.isSuccess(keys) || keys.value?.[destination.provider]) return true;
-    if (!keys.waiting) get.addFinalizer(subscribeAppActive(() => get.refresh(keysAtom)));
-    return false;
-  }
-  const statusAtom = voiceSpeechStatusAtom(destination.environmentId);
-  const result = get(statusAtom);
-  const status = AsyncResult.getOrElse(result, () => null);
-  if (!status?.supported || status.state !== "missing-model") return status?.supported ?? true;
-  if (!result.waiting) get.addFinalizer(subscribeAppActive(() => get.refresh(statusAtom)));
-  return false;
-});
+  }),
+);
 
-export const voiceInputAvailableAtom = Atom.make((get) => {
-  if (!get(dictationEnabledAtom)) return false;
-  if (getNativeShowcaseScene() !== null) return true;
-  const route = get(voiceRouteAtom);
-  if (route) return route.transcriber !== null;
-  const transcriber = get(localVoiceTranscriberAtom);
-  return transcriber !== null && transcriber !== "checking";
-});
+export const voiceInputAvailableForEnvironmentAtom = Atom.family(
+  (environmentId: EnvironmentId | null) =>
+    Atom.make((get) => {
+      if (!get(dictationEnabledForEnvironmentAtom(environmentId))) return false;
+      if (getNativeShowcaseScene() !== null) return true;
+      const route = get(voiceRouteForEnvironmentAtom(environmentId));
+      if (route) return route.transcriber !== null;
+      const transcriber = get(localVoiceTranscriberAtom);
+      return transcriber !== null && transcriber !== "checking";
+    }),
+);
+
+export const voiceInputAvailableAtom = voiceInputAvailableForEnvironmentAtom(null);
 
 /**
  * The app has one microphone and one dictation at a time, so the session
@@ -137,9 +148,17 @@ export const voiceInputAtom = Atom.make((get) => {
   const permission = createVoiceRecordingPermission(() => {
     void session.controller.appMovedToBackground();
   });
+  const activeEnvironmentIdAtom = Atom.make<EnvironmentId | null>(null);
+  let updatingActiveEnvironment = false;
+  const activeRouteAtom = Atom.make((get) =>
+    get(voiceRouteForEnvironmentAtom(get(activeEnvironmentIdAtom))),
+  );
+  const activeAvailableAtom = Atom.make((get) =>
+    get(voiceInputAvailableForEnvironmentAtom(get(activeEnvironmentIdAtom))),
+  );
   const recorder = createLazyVoiceRecorder({
     getDestination: () =>
-      session.getSnapshot().rawAudio || registry.get(voiceRouteAtom) !== null
+      session.getSnapshot().rawAudio || registry.get(voiceGrantAtom) !== null
         ? "environment"
         : "local",
     create: (destination) =>
@@ -171,13 +190,23 @@ export const voiceInputAtom = Atom.make((get) => {
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
     recordingDurationMillis: () => recorder.getStatus()?.durationMillis,
-    canStart: (rawAudio) =>
-      rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
-    getTranscriber: () => {
-      const route = registry.get(voiceRouteAtom);
+    canStart: (rawAudio, environmentId) =>
+      rawAudio
+        ? registry.get(rawAudioChoiceAtom) === true
+        : registry.get(voiceInputAvailableForEnvironmentAtom(environmentId)),
+    getTranscriber: (environmentId) => {
+      const route = registry.get(voiceRouteForEnvironmentAtom(environmentId));
       if (route) return route.transcriber;
       const transcriber = registry.get(localVoiceTranscriberAtom);
       return transcriber === "checking" ? null : transcriber;
+    },
+    onActiveEnvironmentChange: (environmentId) => {
+      updatingActiveEnvironment = true;
+      try {
+        registry.set(activeEnvironmentIdAtom, environmentId);
+      } finally {
+        updatingActiveEnvironment = false;
+      }
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {
@@ -221,8 +250,13 @@ export const voiceInputAtom = Atom.make((get) => {
     publishAudioLevels: (levels) => audioLevels.set(levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
   });
-  get.subscribe(voiceRouteAtom, () => {
-    if (!session.getSnapshot().rawAudio) session.controller.cancel();
+  get.subscribe(activeRouteAtom, () => {
+    if (
+      !updatingActiveEnvironment &&
+      !session.getSnapshot().rawAudio &&
+      session.controller.currentState.phase !== "idle"
+    )
+      session.controller.cancel();
   });
   get.subscribe(rawAudioChoiceAtom, (enabled) => {
     const { rawAudio, state } = session.getSnapshot();
@@ -230,7 +264,7 @@ export const voiceInputAtom = Atom.make((get) => {
       session.controller.cancel();
     }
   });
-  get.subscribe(voiceInputAvailableAtom, (available) => {
+  get.subscribe(activeAvailableAtom, (available) => {
     if (
       !available &&
       !session.getSnapshot().rawAudio &&
@@ -247,10 +281,12 @@ export const voiceInputAtom = Atom.make((get) => {
   return { session, audioLevels };
 }).pipe(Atom.keepAlive, Atom.withLabel("mobile:voice-input"));
 
-export function useGlobalVoiceInput() {
+export function useGlobalVoiceInput(environmentId: EnvironmentId | null = null) {
   const { session, audioLevels } = useAtomValue(voiceInputAtom);
-  const isTranscriberAvailable = useAtomValue(voiceInputAvailableAtom);
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const isTranscriberAvailable = useAtomValue(
+    voiceInputAvailableForEnvironmentAtom(environmentId ?? session.environmentId),
+  );
   const m = useMessages();
   return {
     ...snapshot,

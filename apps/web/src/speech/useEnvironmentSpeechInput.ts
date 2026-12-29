@@ -6,6 +6,7 @@ import {
   getEnvironmentSpeechStatus,
   getSpeechModelDownloadOutcome,
   prewarmEnvironmentSpeech,
+  resolveTranscriptionEnvironmentId,
   selectEnvironmentSpeechModel,
   speechModelDownloadErrorDetail,
   VoiceTranscriptionError,
@@ -162,17 +163,17 @@ type HookInput = {
  * ("device") and `localDefaultEnvironmentId`, the environment on this same machine, keep audio
  * on the device; the latter becomes a grant only on a mic press.
  */
-export function useVoiceTranscriptionDestination() {
+export function useVoiceTranscriptionDestination(threadEnvironmentId?: EnvironmentId | null) {
   const gt = useGT();
   const hydrated = useClientSettingsHydrated();
   const choice = useAudioChoice();
   const grant = choice === "off" ? null : choice;
   const appleSpeechAvailable = useAppleSpeechLocales().length > 0;
   const device = hydrated && grant?.destination.kind === "device";
-  const environmentId =
-    hydrated && grant && grant.destination.kind !== "device"
-      ? grant.destination.environmentId
-      : null;
+  const threadEnvironment = hydrated && grant?.destination.kind === "thread-environment";
+  const environmentId = hydrated
+    ? resolveTranscriptionEnvironmentId(grant?.destination, threadEnvironmentId)
+    : null;
   const environmentPresentationAtom =
     environmentId === null
       ? NULL_PRESENTATION_ATOM
@@ -210,6 +211,7 @@ export function useVoiceTranscriptionDestination() {
       : {}),
     // The chosen environment runs on this machine.
     ...(clientHost ? { clientHost: true } : {}),
+    ...(threadEnvironment ? { threadEnvironment: true } : {}),
     environmentId,
     ...(device ? { device: true, onDevice: appleSpeechAvailable } : {}),
     ...(provider ? { cloudProvider: provider } : {}),
@@ -231,7 +233,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const m = useStableCallback(useMessages());
   const navigate = useNavigate();
   const [rawAudioChoice, setRawAudioChoice] = useRawAudioChoice();
-  const destination = useVoiceTranscriptionDestination();
+  const destination = useVoiceTranscriptionDestination(input.environmentId);
   const prepared = destination.prepared;
   const onDevice = destination.onDevice === true;
   const grantId = destination.grantId;

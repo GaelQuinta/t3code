@@ -7,7 +7,10 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { useIsFocused } from "../../lib/screenState.ts";
 import { resolvePendingVoiceSend } from "../voice/voiceInputPresentation.ts";
-import { prewarmVoiceDestination, voicePrewarmConnectionAtom } from "../../state/voice.ts";
+import {
+  prewarmVoiceDestination,
+  voicePrewarmConnectionForEnvironmentAtom,
+} from "../../state/voice.ts";
 import {
   globalVoiceSession,
   useGlobalVoiceInput,
@@ -40,7 +43,8 @@ export type Dictation = {
  * the floating edge pill).
  */
 export function useDictation(draft: VoiceInputTarget & { readonly disabled: boolean }): Dictation {
-  const global = useGlobalVoiceInput();
+  const environmentId = draft.environmentId ?? null;
+  const global = useGlobalVoiceInput(environmentId);
   const isFocused = useIsFocused();
   const draftRef = useRef(draft);
   useLayoutEffect(() => {
@@ -57,10 +61,10 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
   const state = isOwner ? global.state : IDLE_STATE;
   const isAvailable = global.isBusy ? isOwner : global.isAvailable || !!draft.recordingHandler;
   const micVisible = global.isAvailable && isFocused && !draft.recordingHandler;
-  const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
+  const prewarmConnection = useAtomValue(voicePrewarmConnectionForEnvironmentAtom(environmentId));
   useEffect(() => {
-    if (micVisible && prewarmConnection) prewarmVoiceDestination(prewarmConnection);
-  }, [micVisible, prewarmConnection]);
+    if (micVisible && prewarmConnection) prewarmVoiceDestination(prewarmConnection, environmentId);
+  }, [environmentId, micVisible, prewarmConnection]);
   const pendingSend = global.pendingSend?.ownerKey === draft.ownerKey ? global.pendingSend : null;
 
   return {

@@ -322,6 +322,7 @@ export class VoiceInputSession {
       },
       onStateChange: (state) => {
         if (this.disposed) return;
+        const previousPhase = this.snapshot.state.phase;
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({
@@ -330,7 +331,7 @@ export class VoiceInputSession {
           recordingStartedAt,
           sendPending: voiceInputBlocksSubmission(state) && this.pendingSubmission !== null,
         });
-        if (this.target?.attachRecording) {
+        if ((previousPhase === "idle") !== (state.phase === "idle")) {
           for (const listener of registryListeners) listener();
         }
         if (state.phase !== "recording" && state.phase !== "transcribing")
@@ -541,6 +542,15 @@ function activeRecording() {
   return null;
 }
 
+// Keeps a non-idle dictation bound to the active grant alive across thread/environment switches.
+function activeGrantSession(grantId: string | null) {
+  if (grantId === null) return null;
+  for (const session of sessions.keys()) {
+    if (session.key.grantId === grantId && session.state.phase !== "idle") return session;
+  }
+  return null;
+}
+
 export function cancelRawRecordingMatching(matches: (ownerKey: string) => boolean): void {
   const recording = activeRecording();
   if (recording?.ownerKey && matches(recording.ownerKey)) recording.cancel();
@@ -555,8 +565,19 @@ export function useRetainedVoiceInputSession(input: {
 }) {
   const [rawAudio] = useRawAudioChoice();
   const recording = useSyncExternalStore(subscribeRegistry, activeRecording);
+  const activeGrant = useSyncExternalStore(subscribeRegistry, () =>
+    activeGrantSession(input.grantId),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain raw capture independently of changes to the transcription destination
   useEffect(() => (recording ? retainVoiceInputSession(recording.key) : undefined), [recording]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retain an in-flight dictation for the current grant when navigating to another environment
+  useEffect(
+    () =>
+      activeGrant && activeGrant !== recording
+        ? retainVoiceInputSession(activeGrant.key)
+        : undefined,
+    [activeGrant, recording],
+  );
   const { cloudProvider, cloudModel } = input;
   const prepared = input.onDevice ? null : input.prepared;
   const grantId = input.onDevice || prepared ? input.grantId : null;
@@ -569,7 +590,7 @@ export function useRetainedVoiceInputSession(input: {
   const destinationSession = useSyncExternalStore(subscribeRegistry, () =>
     ready ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
   );
-  return { session: recording ?? destinationSession, destinationSession };
+  return { session: recording ?? activeGrant ?? destinationSession, destinationSession };
 }
 
 const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {

@@ -45,6 +45,7 @@ export {
   AudioDestination,
   AudioGrant,
   pendingAudioGrant,
+  resolveTranscriptionEnvironmentId,
   VOICE_AUDIO_GRANT_STORAGE_KEY,
   voiceAudioGrantSavedKey,
 } from "./destination.ts";

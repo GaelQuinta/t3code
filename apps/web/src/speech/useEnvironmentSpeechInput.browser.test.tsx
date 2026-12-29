@@ -296,6 +296,7 @@ function setDestination(environmentId: string | null) {
 }
 
 function Probe(props: {
+  readonly environmentId?: string;
   readonly projectId?: string;
   readonly projectName?: string;
   readonly cleanup?: boolean;
@@ -306,7 +307,7 @@ function Probe(props: {
   readonly acceptsAudio?: boolean;
 }) {
   const value = useEnvironmentSpeechInput({
-    environmentId: THREAD_ENV as EnvironmentId,
+    environmentId: (props.environmentId ?? THREAD_ENV) as EnvironmentId,
     projectId: props.projectId as ProjectId | undefined,
     projectName: props.projectName,
     cleanup: props.cleanup,
@@ -913,4 +914,38 @@ it("keeps a raw recording in its thread draft while a question prompt takes the 
   } finally {
     localStorage.removeItem(key);
   }
+});
+
+it("transcribes on each thread's own environment when thread-environment is chosen", async () => {
+  setup();
+  chooseAudioDestination({ kind: "thread-environment" });
+  const view = (environmentId: string, ownerKey: string) => (
+    <>
+      <Probe environmentId={environmentId} ownerKey={ownerKey} persistent />
+      <GlobalVoiceInputIndicator />
+    </>
+  );
+  await using screen = await render(view("env-a", "thread-a"));
+  await vi.waitFor(() => expect(mocks.voice.available).toBe(true));
+  expect(mocks.voice.transcriptionEnvironmentId).toBe("env-a");
+  mocks.transcripts.push("from env a", "from env b");
+
+  await act(() => mocks.voice.start());
+  expect(mocks.voice.state.phase).toBe("recording");
+  // Switching to a thread on another environment keeps env-a's recording alive in the indicator.
+  await screen.rerender(view("env-b", "thread-b"));
+  expect(mocks.voice.busyElsewhere).toBe(true);
+  await page.getByRole("button", { name: "Stop voice input" }).click();
+  await vi.waitFor(() => expect(mocks.storedDraft).toBe("from env a"));
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+
+  // Once idle, env-b can dictate even if env-a goes offline.
+  mocks.connected.delete("env-a");
+  await screen.rerender(view("env-b", "thread-b"));
+  await vi.waitFor(() => expect(mocks.voice.available).toBe(true));
+  expect(mocks.voice.transcriptionEnvironmentId).toBe("env-b");
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.committed).toHaveBeenCalledOnce());
+  expect(mocks.transcribeCalls).toEqual(["env-a", "env-b"]);
 });

@@ -152,6 +152,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 const OFF = "off";
 const UNSET = "unset";
 const DEVICE = "device";
+const THREAD_ENVIRONMENT = "thread-environment";
 const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string | Msg; hint: string }> = {
   auto: {
     label: msg({ context: "dictation shortcut mode" })`Auto`,
@@ -1449,7 +1450,9 @@ export function VoiceSettingsPanel() {
   const cleanupEnabled = useCleanupGrant() !== null;
   const settings = useClientSettings();
   const settingsScope = useOptionalSettingsScope();
-  const destination = useVoiceTranscriptionDestination();
+  const destination = useVoiceTranscriptionDestination(
+    settingsScope?.target?.environmentId ?? null,
+  );
   const appleSpeechLocales = useAppleSpeechLocales();
   const appleSpeechLanguages =
     !appleSpeechLocales.includes(settings.speechLanguage) &&
@@ -1527,13 +1530,15 @@ export function VoiceSettingsPanel() {
   const cloudChoices = cloudGroups.flatMap((group) => group.choices);
   const destinationValue = destination.device
     ? DEVICE
-    : destination.cloudProvider
-      ? JSON.stringify(["cloud", destination.environmentId, destination.cloudProvider])
-      : destination.environmentId
-        ? JSON.stringify(["environment", destination.environmentId])
-        : destination.offerFirstRunSetup
-          ? UNSET
-          : OFF;
+    : destination.threadEnvironment
+      ? THREAD_ENVIRONMENT
+      : destination.cloudProvider
+        ? JSON.stringify(["cloud", destination.environmentId, destination.cloudProvider])
+        : destination.environmentId
+          ? JSON.stringify(["environment", destination.environmentId])
+          : destination.offerFirstRunSetup
+            ? UNSET
+            : OFF;
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
@@ -1599,11 +1604,15 @@ export function VoiceSettingsPanel() {
           devicePreference
           title={gt`Transcribe with`}
           description={
-            destination.environmentId && chosenUnsupported
-              ? gt`${{ label: chosenEnvironment.label }} can’t transcribe audio locally. Choose another destination.`
-              : destinationValue === UNSET && localDefaultEnvironment
-                ? gt`Your first dictation uses ${{ label: localDefaultEnvironment.label }}, so audio stays on this computer.`
-                : gt`Where your speech is turned into text.`
+            destination.threadEnvironment
+              ? chosenEnvironment && chosenUnsupported
+                ? gt`${{ label: chosenEnvironment.label }} can’t transcribe audio locally.`
+                : gt`Transcribe on whichever environment the thread runs on.`
+              : destination.environmentId && chosenUnsupported
+                ? gt`${{ label: chosenEnvironment.label }} can’t transcribe audio locally. Choose another destination.`
+                : destinationValue === UNSET && localDefaultEnvironment
+                  ? gt`Your first dictation uses ${{ label: localDefaultEnvironment.label }}, so audio stays on this computer.`
+                  : gt`Where your speech is turned into text.`
           }
           control={
             <div className="flex w-full min-w-0 items-center gap-1.5 @min-[32rem]/settings-row:w-auto">
@@ -1623,6 +1632,8 @@ export function VoiceSettingsPanel() {
                   const chosen = environmentChoices.find((choice) => choice.value === value);
                   if (value === OFF) chooseAudioDestination(null);
                   else if (value === DEVICE) chooseAudioDestination({ kind: "device" });
+                  else if (value === THREAD_ENVIRONMENT)
+                    chooseAudioDestination({ kind: "thread-environment" });
                   else if (chosen)
                     chooseAudioDestination({
                       kind: "environment",
@@ -1641,7 +1652,8 @@ export function VoiceSettingsPanel() {
                         <LaptopIcon aria-hidden className="size-4" />
                       ) : destination.cloudProvider ? (
                         <CloudSpeechLogo provider={destination.cloudProvider} />
-                      ) : destination.environmentId ||
+                      ) : destination.threadEnvironment ||
+                        destination.environmentId ||
                         (destinationValue === UNSET && localDefaultEnvironment) ? (
                         <MonitorIcon aria-hidden className="size-4" />
                       ) : (
@@ -1650,6 +1662,8 @@ export function VoiceSettingsPanel() {
                       <span className="truncate">
                         {destination.device ? (
                           appleSpeechLabel
+                        ) : destination.threadEnvironment ? (
+                          gt`Thread’s environment`
                         ) : destination.cloudProvider ? (
                           <T>
                             <Var>{CLOUD_SPEECH_LABELS[destination.cloudProvider]}</Var>
@@ -1692,11 +1706,17 @@ export function VoiceSettingsPanel() {
                       </SelectItem>
                     </SelectGroup>
                   )}
-                  {environmentChoices.length > 0 && (
+                  {(environmentChoices.length > 0 || destination.threadEnvironment) && (
                     <SelectGroup>
                       <SelectGroupLabel>
                         <T>On an environment</T>
                       </SelectGroupLabel>
+                      <SelectItem value={THREAD_ENVIRONMENT}>
+                        <span className="flex items-center gap-2">
+                          <MonitorIcon aria-hidden className="size-4" />
+                          <T>Thread’s environment</T>
+                        </span>
+                      </SelectItem>
                       {environmentChoices.map(({ environment, value }) => (
                         <SelectItem key={value} value={value}>
                           <span className="flex items-center gap-2">
@@ -1728,7 +1748,8 @@ export function VoiceSettingsPanel() {
                       ))}
                     </SelectGroup>
                   ))}
-                  {destination.environmentId &&
+                  {!destination.threadEnvironment &&
+                  destination.environmentId &&
                   (!chosenEnvironment ||
                     (destination.cloudProvider &&
                       !cloudChoices.some((option) => option.value === destinationValue))) ? (

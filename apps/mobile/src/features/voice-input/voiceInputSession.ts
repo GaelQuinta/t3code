@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   VoiceInputController,
   voiceInputBlocksSubmission,
@@ -18,6 +19,7 @@ const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE
 
 export type VoiceInputTarget = {
   readonly ownerKey: string;
+  readonly environmentId?: EnvironmentId | null;
   readonly label?: string;
   /** Brings the draft being dictated into back on screen. */
   readonly open?: () => void;
@@ -55,9 +57,15 @@ export type VoiceInputSessionDependencies = Omit<
   | "onDraftCommitted"
   | "onStateChange"
   | "getRecordingHandler"
+  | "getTranscriber"
   | "canStart"
 > & {
-  readonly canStart: (rawAudio: boolean) => boolean;
+  readonly canStart: (rawAudio: boolean, environmentId: EnvironmentId | null) => boolean;
+  readonly getTranscriber: (
+    environmentId: EnvironmentId | null,
+  ) => ReturnType<VoiceInputControllerDependencies["getTranscriber"]>;
+  /** Called whenever the active recording's target environment changes or returns to idle. */
+  readonly onActiveEnvironmentChange?: (environmentId: EnvironmentId | null) => void;
   /** Reads the live recorder, or null when it is not capturing. */
   readonly sampleRecording: () => VoiceRecordingSample | null;
   /** Levels change every metering tick, so they bypass React state. */
@@ -128,7 +136,8 @@ export class VoiceInputSession {
     this.controller = new VoiceInputController({
       ...dependencies,
       retryFailedRecording: true,
-      canStart: () => dependencies.canStart(this.snapshot.rawAudio),
+      canStart: () => dependencies.canStart(this.snapshot.rawAudio, this.environmentId),
+      getTranscriber: () => dependencies.getTranscriber(this.environmentId),
       getRecordingHandler: () => this.target?.recordingHandler ?? null,
       onStateChange: (state) => this.handleStateChange(state),
       waitForDraft: (signal) => this.target?.waitForDraft?.(signal),
@@ -190,6 +199,10 @@ export class VoiceInputSession {
 
   get ownerKey(): string | null {
     return this.target?.ownerKey ?? null;
+  }
+
+  get environmentId(): EnvironmentId | null {
+    return this.target?.environmentId ?? null;
   }
 
   get label(): string | null {
@@ -262,11 +275,13 @@ export class VoiceInputSession {
 
   start(target: VoiceInputTarget): Promise<void> {
     const rawAudio = Boolean(target.recordingHandler);
-    if (!this.dependencies.canStart(rawAudio)) return Promise.resolve();
+    const environmentId = target.environmentId ?? null;
+    if (!this.dependencies.canStart(rawAudio, environmentId)) return Promise.resolve();
     if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
     this.pendingSend = null;
     this.transcript = null;
     this.target = target;
+    this.dependencies.onActiveEnvironmentChange?.(environmentId);
     const draft = target.readDraft();
     this.startRevision = target.readResetGeneration?.() ?? draft?.text ?? null;
     this.publish({
@@ -308,7 +323,10 @@ export class VoiceInputSession {
         })
       : null;
     if (sendStep === "send" || sendStep === "clear") this.pendingSend = null;
-    if (state.phase === "idle" && this.target?.recordingHandler) this.target = null;
+    if (state.phase === "idle") {
+      if (this.target?.recordingHandler) this.target = null;
+      this.dependencies.onActiveEnvironmentChange?.(null);
+    }
     this.publish({
       ...this.snapshot,
       state,

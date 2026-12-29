@@ -129,7 +129,7 @@ const UNAVAILABLE_EXPLANATION =
         "Dictation on this device needs iOS 26 or later, a supported device, and a supported language. Your keyboard’s dictation is separate.",
       );
 
-function saveDestination(id: EnvironmentId | null, m: M) {
+function saveDestination(id: EnvironmentId | "thread-environment" | null, m: M) {
   try {
     chooseVoiceDestination(id);
   } catch {
@@ -190,27 +190,42 @@ function EnvironmentChoice({
 function EnvironmentMethodSections({
   environment,
   grant,
+  showEnvironmentTitle = false,
 }: {
   environment: EnvironmentPresentation;
   grant: VoiceGrant | null;
+  showEnvironmentTitle?: boolean;
 }) {
   const m = useMessages();
   const gt = useGT();
   const [cloudOpen, setCloudOpen] = useState(false);
   const id = environment.environmentId;
-  const destination = grant?.destination.environmentId === id ? grant.destination : null;
+  const followsThread = grant?.destination.kind === "thread-environment";
+  const destination =
+    grant &&
+    grant.destination.kind !== "thread-environment" &&
+    grant.destination.environmentId === id
+      ? grant.destination
+      : null;
   const cloudCapable =
-    environment.serverConfig?.environment.capabilities.cloudVoiceTranscription === true ||
-    destination?.kind === "cloud";
+    !followsThread &&
+    (environment.serverConfig?.environment.capabilities.cloudVoiceTranscription === true ||
+      destination?.kind === "cloud");
   return (
     <>
-      <SettingsSection title={gt`Models`}>
+      <SettingsSection
+        title={
+          showEnvironmentTitle ? gt`Models · ${{ environment: environment.label }}` : gt`Models`
+        }
+      >
         <LocalModelChoice
           environmentId={id}
           label={environment.label}
-          selected={destination?.kind === "environment"}
+          selected={followsThread || destination?.kind === "environment"}
           // The user already agreed to send audio to this environment.
-          onSelect={() => saveDestination(id, m)}
+          onSelect={() => {
+            if (!followsThread) saveDestination(id, m);
+          }}
         />
       </SettingsSection>
       <ModelMemorySection environmentId={id} label={environment.label} />
@@ -231,11 +246,16 @@ function EnvironmentMethodSections({
 function useGrantEnvironment() {
   const grant = useAtomValue(voiceGrantAtom);
   const { environments, isReady } = useEnvironments();
-  const grantEnvironment = grant
-    ? environments.find(
-        (environment) => environment.environmentId === grant.destination.environmentId,
-      )
-    : undefined;
+  const grantEnvironment =
+    grant && grant.destination.kind !== "thread-environment"
+      ? environments.find(
+          (environment) =>
+            environment.environmentId ===
+            (grant.destination.kind !== "thread-environment"
+              ? grant.destination.environmentId
+              : undefined),
+        )
+      : undefined;
   return { grant, environments, isReady, grantEnvironment };
 }
 
@@ -258,6 +278,7 @@ export function SettingsVoiceRouteScreen() {
   const insets = useSafeAreaInsets();
   const { permission, request: requestPermission } = useMicrophonePermission();
   const destination = grant?.destination;
+  const followsThread = destination?.kind === "thread-environment";
   const status = !destination ? (
     <VoiceStatusRow
       label={gt`On-device transcription`}
@@ -269,7 +290,9 @@ export function SettingsVoiceRouteScreen() {
             : gt`Ready`
       }
     />
-  ) : !hasEnvironmentVoiceCapture || !grantEnvironment ? null : destination.kind === "cloud" ? (
+  ) : followsThread ||
+    !hasEnvironmentVoiceCapture ||
+    !grantEnvironment ? null : destination.kind === "cloud" ? (
     <CloudVoiceStatus environment={grantEnvironment} active={destination} />
   ) : (
     <EnvironmentVoiceStatus
@@ -308,6 +331,24 @@ export function SettingsVoiceRouteScreen() {
               saveDestination(null, m);
             }}
           />
+          {hasEnvironmentVoiceCapture && (environments.length > 0 || followsThread) ? (
+            <ListChoiceRow
+              label={gt`Thread’s environment`}
+              description={gt`Transcribe on whichever environment the thread runs on.`}
+              selected={followsThread && !sheetEnvironment}
+              separated
+              onPress={() => {
+                if (followsThread && !sheetEnvironment) return;
+                setCloudSheet(null);
+                Dialog.confirm({
+                  title: gt`Send microphone audio to each thread’s environment?`,
+                  message: gt`Finished recordings will be sent to the environment where each thread runs for transcription. You can switch back to This device at any time.`,
+                  confirmText: gt`Use thread’s environment`,
+                  onConfirm: () => saveDestination("thread-environment", m),
+                });
+              }}
+            />
+          ) : null}
           {hasEnvironmentVoiceCapture &&
             environments.map((environment) => (
               <EnvironmentChoice
@@ -316,12 +357,14 @@ export function SettingsVoiceRouteScreen() {
                 selected={
                   sheetEnvironment
                     ? sheetEnvironment.environmentId === environment.environmentId
-                    : grant?.destination.environmentId === environment.environmentId
+                    : grant !== null &&
+                      grant.destination.kind !== "thread-environment" &&
+                      grant.destination.environmentId === environment.environmentId
                 }
                 onCloudOnly={() => setCloudSheet(environment.environmentId)}
               />
             ))}
-          {isReady && grant && !grantEnvironment ? (
+          {isReady && grant && !followsThread && !grantEnvironment ? (
             <ListChoiceRow
               label={gt`Previously selected environment`}
               description={gt`No longer paired`}
@@ -332,6 +375,16 @@ export function SettingsVoiceRouteScreen() {
             />
           ) : null}
         </SettingsSection>
+        {hasEnvironmentVoiceCapture && followsThread
+          ? environments.map((environment) => (
+              <SettingsSection key={environment.environmentId} title={environment.label}>
+                <EnvironmentVoiceStatus
+                  environmentId={environment.environmentId}
+                  label={environment.label}
+                />
+              </SettingsSection>
+            ))
+          : null}
         {status ? (
           <SettingsSection
             footer={!grant && transcriber === null ? m(UNAVAILABLE_EXPLANATION) : undefined}
@@ -453,7 +506,16 @@ export function SettingsVoiceAdvancedRouteScreen() {
         contentContainerClassName="gap-3 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {!hasEnvironmentVoiceCapture ? null : grantEnvironment ? (
+        {!hasEnvironmentVoiceCapture ? null : grant?.destination.kind === "thread-environment" ? (
+          environments.map((environment) => (
+            <EnvironmentMethodSections
+              key={environment.environmentId}
+              environment={environment}
+              grant={grant}
+              showEnvironmentTitle={environments.length > 1}
+            />
+          ))
+        ) : grantEnvironment ? (
           <EnvironmentMethodSections environment={grantEnvironment} grant={grant} />
         ) : environments.length > 0 ? (
           <Text className="px-2 text-sm text-foreground-muted">

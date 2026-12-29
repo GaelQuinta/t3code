@@ -157,7 +157,7 @@ function readMicPermission(): string {
 }
 
 async function saveVoiceDestination(
-  environmentId: EnvironmentId | null,
+  environmentId: EnvironmentId | "thread-environment" | null,
   m: ReturnType<typeof useMessages>,
 ) {
   try {
@@ -654,32 +654,40 @@ function EnvironmentMethodSections(props: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly cloudCapable: boolean;
-  readonly activeKind: "environment" | "cloud" | null;
+  readonly activeKind: "environment" | "cloud" | "thread-environment" | null;
   readonly activeCloud: {
     readonly provider: CloudSpeechProvider;
     readonly model?: CloudSpeechModelId;
   } | null;
+  readonly showEnvironmentTitle?: boolean;
   readonly onSelectLocal: () => void;
   readonly onOpenModels: () => void;
   readonly onOpenCloud: () => void;
 }) {
   const m = useMessages();
   const cloudUsable = useAtomValue(cloudVoiceConnectionAtom(props.environmentId)) !== null;
+  const followsThread = props.activeKind === "thread-environment";
 
   // SettingsPage spaces only its own blocks, and this component is one block.
   return (
     <View layout={{ gap: SETTINGS_SECTION_GAP }}>
-      <GroupedSection title={m(msg("Models"))}>
+      <GroupedSection
+        title={
+          props.showEnvironmentTitle
+            ? m(msg`Models · ${{ environment: props.label }}`)
+            : m(msg("Models"))
+        }
+      >
         <LocalModelMethodRow
           environmentId={props.environmentId}
           label={props.label}
-          selected={props.activeKind === "environment"}
+          selected={props.activeKind === "environment" || followsThread}
           onSelect={props.onSelectLocal}
           onOpenModels={props.onOpenModels}
         />
       </GroupedSection>
       <ModelMemorySection environmentId={props.environmentId} />
-      {props.cloudCapable ? (
+      {!followsThread && props.cloudCapable ? (
         <GroupedSection title={m(msg("Cloud provider"))}>
           <GroupedRow
             icon="cloud"
@@ -708,11 +716,16 @@ function EnvironmentMethodSections(props: {
 function useGrantEnvironment() {
   const presentations = [...useAtomValue(environmentPresentations.presentationsAtom).values()];
   const grant = useAtomValue(voiceGrantAtom);
-  const grantEnvironment = grant
-    ? presentations.find(
-        (entry) => entry.entry.target.environmentId === grant.destination.environmentId,
-      )
-    : undefined;
+  const grantEnvironment =
+    grant && grant.destination.kind !== "thread-environment"
+      ? presentations.find(
+          (entry) =>
+            entry.entry.target.environmentId ===
+            (grant.destination.kind !== "thread-environment"
+              ? grant.destination.environmentId
+              : undefined),
+        )
+      : undefined;
   return { presentations, grant, grantEnvironment };
 }
 
@@ -760,6 +773,27 @@ export function VoiceScreen() {
           selected={grant === null}
           onPress={() => void saveVoiceDestination(null, m)}
         />
+        {presentations.length > 0 || destination?.kind === "thread-environment" ? (
+          <ChoiceRow
+            title={m(msg("Thread’s environment"))}
+            description={m(msg("Transcribe on whichever environment the thread runs on."))}
+            selected={destination?.kind === "thread-environment"}
+            onPress={() => {
+              if (destination?.kind === "thread-environment") return;
+              void confirmAlert({
+                title: m(msg("Send microphone audio to each thread’s environment?")),
+                message: m(
+                  msg(
+                    "Finished recordings will be sent to the environment where each thread runs for transcription. You can switch back to This device at any time.",
+                  ),
+                ),
+                confirmTitle: m(msg("Use thread’s environment")),
+              }).then((confirmed) => {
+                if (confirmed) void saveVoiceDestination("thread-environment", m);
+              });
+            }}
+          />
+        ) : null}
         {presentations.map((env) => {
           const envId = env.entry.target.environmentId;
           const displayUrl = connectionCatalogDisplayUrl(env.entry);
@@ -770,12 +804,18 @@ export function VoiceScreen() {
               label={env.entry.target.label}
               displayUrl={displayUrl}
               connected={env.connection.phase === "connected"}
-              selected={grant?.destination.environmentId === envId}
+              selected={
+                grant !== null &&
+                grant.destination.kind !== "thread-environment" &&
+                grant.destination.environmentId === envId
+              }
               onOpenCloud={() => navigation.push("CloudVoice", { environmentId: envId })}
             />
           );
         })}
-        {grant !== null && grantEnvironment === undefined ? (
+        {grant !== null &&
+        destination?.kind !== "thread-environment" &&
+        grantEnvironment === undefined ? (
           <ChoiceRow
             title={m(msg("Previously selected environment"))}
             description={m(msg("No longer paired"))}
@@ -813,6 +853,20 @@ export function VoiceScreen() {
             }
           />
         </GroupedSection>
+      ) : destination.kind === "thread-environment" ? (
+        presentations.map((env) => {
+          const envId = env.entry.target.environmentId;
+          const envLabel = env.entry.target.label;
+          return (
+            <GroupedSection key={envId} title={envLabel}>
+              <EnvironmentVoiceStatus
+                environmentId={envId}
+                label={envLabel}
+                onOpenModels={() => navigation.push("VoiceModels", { environmentId: envId })}
+              />
+            </GroupedSection>
+          );
+        })
       ) : grantEnvironmentId === null ? null : destination.kind === "cloud" ? (
         <GroupedSection>
           <CloudVoiceStatus destination={destination} label={grantLabel} />
@@ -941,7 +995,25 @@ export function VoiceAdvancedScreen() {
 
   return (
     <SettingsPage lazy>
-      {grantEnvironment !== undefined && grantEnvironmentId !== null ? (
+      {grant?.destination.kind === "thread-environment" ? (
+        presentations.map((env) => {
+          const envId = env.entry.target.environmentId;
+          return (
+            <EnvironmentMethodSections
+              key={envId}
+              environmentId={envId}
+              label={env.entry.target.label}
+              cloudCapable={false}
+              activeKind="thread-environment"
+              activeCloud={null}
+              showEnvironmentTitle={presentations.length > 1}
+              onSelectLocal={() => {}}
+              onOpenModels={() => navigation.push("VoiceModels", { environmentId: envId })}
+              onOpenCloud={() => navigation.push("CloudVoice", { environmentId: envId })}
+            />
+          );
+        })
+      ) : grantEnvironment !== undefined && grantEnvironmentId !== null ? (
         <EnvironmentMethodSections
           environmentId={grantEnvironmentId}
           label={grantEnvironment.entry.target.label}

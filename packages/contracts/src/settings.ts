@@ -413,10 +413,12 @@ export const VoiceMicrophoneEntry = Schema.Union([
 export type VoiceMicrophoneEntry = typeof VoiceMicrophoneEntry.Type;
 
 /**
- * Where this device sends microphone audio. A cloud grant names the forwarding environment and
- * the provider; an OpenRouter grant also names the exact model, since OpenRouter has no default.
+ * Where this device sends microphone audio. `"thread-environment"` routes each dictation to the
+ * environment of the thread or draft being edited. A cloud grant names the forwarding environment
+ * and the provider; an OpenRouter grant also names the exact model, since OpenRouter has no default.
  */
 export const VoiceTranscriptionDestination = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("thread-environment") }),
   Schema.Struct({ kind: Schema.Literal("environment"), environmentId: EnvironmentId }),
   Schema.Struct({
     kind: Schema.Literal("cloud"),

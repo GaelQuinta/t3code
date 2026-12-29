@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { VoiceTranscriptionDestination } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
@@ -44,4 +45,17 @@ export function activeAudioChoice(
   // Only a confirmed missing marker means the previous grant still applies.
   if (marker === null) return choice.previous;
   return marker === "true" ? choice.pending : "off";
+}
+
+/**
+ * Resolves the environment that transcribes audio for a given thread or draft context.
+ * Returns null for on-device dictation or when `"thread-environment"` has no environment context.
+ */
+export function resolveTranscriptionEnvironmentId(
+  destination: AudioDestination | null | undefined,
+  threadEnvironmentId?: EnvironmentId | null,
+): EnvironmentId | null {
+  if (!destination || destination.kind === "device") return null;
+  if (destination.kind === "thread-environment") return threadEnvironmentId ?? null;
+  return destination.environmentId;
 }

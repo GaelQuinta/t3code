@@ -16,6 +16,7 @@ import {
 } from "../connection/model.ts";
 import { errorI18nMessage } from "../errors/translatable.ts";
 import * as RpcHttp from "../rpc/http.ts";
+import { resolveTranscriptionEnvironmentId } from "./destination.ts";
 import {
   downloadSpeechSynthesisModel,
   finishOpenRouterSignIn,
@@ -321,4 +322,25 @@ describe("speechModelDownloadErrorDetail", () => {
       expect(error.message).toBe("The model download server answered with HTTP 503.");
     }),
   );
+});
+
+describe("resolveTranscriptionEnvironmentId", () => {
+  it("routes thread-environment to the draft's environment and keeps fixed choices pinned", () => {
+    const fixed = EnvironmentId.make("fixed-env");
+    const thread = EnvironmentId.make("thread-env");
+    expect(resolveTranscriptionEnvironmentId({ kind: "thread-environment" }, thread)).toBe(thread);
+    expect(resolveTranscriptionEnvironmentId({ kind: "thread-environment" }, null)).toBeNull();
+    expect(resolveTranscriptionEnvironmentId({ kind: "thread-environment" })).toBeNull();
+    expect(
+      resolveTranscriptionEnvironmentId({ kind: "environment", environmentId: fixed }, thread),
+    ).toBe(fixed);
+    expect(
+      resolveTranscriptionEnvironmentId(
+        { kind: "cloud", environmentId: fixed, provider: "openai" },
+        thread,
+      ),
+    ).toBe(fixed);
+    expect(resolveTranscriptionEnvironmentId({ kind: "device" }, thread)).toBeNull();
+    expect(resolveTranscriptionEnvironmentId(null, thread)).toBeNull();
+  });
 });
